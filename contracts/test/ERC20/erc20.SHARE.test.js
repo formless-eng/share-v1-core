@@ -356,4 +356,72 @@ contract("SHARE payable with ERC20", (accounts) => {
       }
     }
   );
+  specify("Owner withdraws USDC protocol fees", async () => {
+    const payer = accounts[1];
+    const nonOwner = accounts[2];
+    // Fresh SHARE instance so the balance reflects only this test's fees.
+    const share = await SHARE.new();
+    await share.setCodeVerificationEnabled(false);
+    await share.setERC20ContractAddress(_mockERC20.address);
+    const asset = await PFAUnit.new();
+    await asset.initialize(
+      "/test/token/uri" /* tokenURI_ */,
+      usdcToWei(1) /* pricePerAccess_ */,
+      300 /* grantTTL_ */,
+      false /* supportsLicensing_ */,
+      0 /* pricePerLicense_ */,
+      share.address /* shareContractAddress_ */
+    );
+    await asset.setERC20ContractAddress(_mockERC20.address);
+
+    const grossPrice = web3.utils.toBN(
+      await share.grossPricePerAccess(asset.address, UNIT_TOKEN_INDEX)
+    );
+    const protocolFee = grossPrice.sub(
+      web3.utils.toBN(await asset.pricePerAccess())
+    );
+    assert(protocolFee.gtn(0));
+
+    await _mockERC20.transfer(payer, grossPrice, { from: _defaultOwner });
+    await _mockERC20.approve(share.address, grossPrice, { from: payer });
+    await share.access(asset.address, UNIT_TOKEN_INDEX, payer, {
+      from: payer,
+      value: 0,
+    });
+    assert.equal(
+      (await _mockERC20.balanceOf(share.address)).toString(),
+      protocolFee.toString()
+    );
+
+    let nonOwnerReverted = false;
+    try {
+      await share.withdrawUSDC({ from: nonOwner });
+    } catch (error) {
+      nonOwnerReverted = error.message.includes("Ownable");
+    }
+    assert.isTrue(nonOwnerReverted, "Non-owner withdrawal should revert");
+
+    const ownerBefore = web3.utils.toBN(
+      await _mockERC20.balanceOf(_defaultOwner)
+    );
+    const tx = await share.withdrawUSDC({ from: _defaultOwner });
+    const ownerAfter = web3.utils.toBN(
+      await _mockERC20.balanceOf(_defaultOwner)
+    );
+    assert(ownerAfter.sub(ownerBefore).eq(protocolFee));
+    assert.equal((await _mockERC20.balanceOf(share.address)).toString(), "0");
+    const event = tx.logs.find((log) => log.event === "USDCWithdrawn");
+    assert.equal(event.args.recipient, _defaultOwner);
+    assert.equal(event.args.amount.toString(), protocolFee.toString());
+  });
+
+  specify("USDC withdrawal requires a configured ERC20 contract", async () => {
+    const share = await SHARE.new();
+    try {
+      await share.withdrawUSDC({ from: _defaultOwner });
+      throw Error("Expected error");
+    } catch (error) {
+      assert(error.message.includes("SHARE064"), error.message);
+    }
+  });
 });

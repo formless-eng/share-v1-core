@@ -17,6 +17,7 @@ import "./libraries/CodeVerification.sol";
 import "./interfaces/IPFA.sol";
 import "./ERC20Payable.sol";
 import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 
 /// @title SHARE protocol contract.
 /// @author brandon@formless.xyz
@@ -25,6 +26,8 @@ import "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 /// to perform distribtion services on blockchain with creator
 /// controlled terms.
 contract SHARE is ERC20Payable, Ownable, ReentrancyGuard {
+    using SafeERC20 for IERC20;
+
     /// @notice Emitted when a successful access grant is awarded
     /// to a recipient address for a given PFA contract.
     event Grant(
@@ -41,6 +44,9 @@ contract SHARE is ERC20Payable, Ownable, ReentrancyGuard {
     /// @notice Emitted when a successful license grant is awarded
     /// to a recipient (licensee) address for a given PFA (licensor) contract.
     event License(address indexed licensor, address indexed licensee);
+
+    /// @notice Emitted when the owner withdraws the protocol's USDC balance.
+    event USDCWithdrawn(address indexed recipient, uint256 amount);
 
     string public constant VERSION = "1.0.0";
     bytes32 private constant EOA_KECCAK256 =
@@ -329,6 +335,15 @@ contract SHARE is ERC20Payable, Ownable, ReentrancyGuard {
     /// @notice Withdraws contract balance.
     function withdraw() public nonReentrant onlyOwner {
         payable(msg.sender).transfer(address(this).balance);
+    }
+
+    /// @notice Withdraws the contract's complete USDC (configured
+    /// ERC20) balance, accrued from ERC20 protocol fees, to the owner.
+    function withdrawUSDC() public nonReentrant onlyOwner {
+        require(isERC20Payable(), "SHARE064");
+        uint256 balance = _erc20Token.balanceOf(address(this));
+        _erc20Token.safeTransfer(msg.sender, balance);
+        emit USDCWithdrawn(msg.sender, balance);
     }
 
     /// @notice Enables or disables protocol source code verification
