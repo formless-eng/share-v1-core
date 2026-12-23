@@ -385,10 +385,18 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             // Use >= rather than == so that a shareholder whose balance
             // drops below the running payment count mid-rotation (e.g.
             // after a partial sale) does not capture all future payments.
-            if (
+            // Approved liquidity pools are skipped because they cannot
+            // withdraw royalties. Reverts if only pools hold shares.
+            for (
+                uint256 visited = 0;
                 _selectedShareholderPaymentCount >=
-                balanceOf(selectedShareholderNode.shareholderAddress)
+                    balanceOf(selectedShareholderNode.shareholderAddress) ||
+                    _approvedLiquidityPoolHashes[
+                        selectedShareholderNode.shareholderAddress.codehash
+                    ];
+                visited++
             ) {
+                require(visited < _shareholdersCount, "SHARE065");
                 if (selectedShareholderNode.next != address(0)) {
                     _shareholdersSelectedNodeId = selectedShareholderNode.next;
                     selectedShareholderNode = _shareholderNodes[
