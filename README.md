@@ -184,6 +184,9 @@ The command above deploys the contracts as specified in `2_SL2RD_migration.js`.
 - `SHARE062` : `The ERC20 allowance granted for this access must be fully spent by the access call.`
 - `SHARE063` : `Zero-priced collection owner percentage must be less than or equal to 100.`
 - `SHARE064` : `ERC20 contract address is not configured.`
+- `SHARE065` : `Payouts require at least one shareholder that is not an approved liquidity pool.`
+- `SHARE066` : `Payment batch size must be greater than zero and total public shares must not exceed total shares.`
+- `SHARE067` : `Payouts must be made in the configured ERC20 token and must not include native token value.`
 
 ## Distributing USDC funds to system wallets using operator registry
 
