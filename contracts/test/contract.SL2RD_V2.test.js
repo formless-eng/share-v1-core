@@ -385,6 +385,45 @@ contract("SL2RD_V2", (accounts) => {
     }
   );
 
+  specify("Approved liquidity pools are skipped during payouts", async () => {
+    const liquidityPool = (await MockLiquidityPool.deployed()).address;
+    const verifier = await CodeVerification.deployed();
+    const codeHash = await verifier.readCodeHash(liquidityPool);
+    const [primary, a1, a2, a3] = [
+      accounts[_PRIMARY_ACCOUNT_INDEX],
+      accounts[1],
+      accounts[2],
+      accounts[3],
+    ];
+
+    // Pool is funded before approval, at the tail of the list.
+    const fundedFirst = await deployRotationFixture();
+    await fundedFirst.transfer(liquidityPool, 4, { from: a1 });
+    await fundedFirst.approveLiquidityPoolCodeHash(codeHash);
+    await assertRecipients(fundedFirst, [
+      primary, primary, primary, a2, a2, a2, primary,
+    ]);
+
+    // Pool is approved before funding, in the middle of the list.
+    const approvedFirst = await deployRotationFixture();
+    await approvedFirst.approveLiquidityPoolCodeHash(codeHash);
+    await approvedFirst.transfer(liquidityPool, 3, { from: primary });
+    await approvedFirst.transfer(a3, 2, { from: a1 });
+    await assertRecipients(approvedFirst, [a1, a1, a2, a2, a2, a3, a3, a1]);
+
+    // Payouts revert rather than paying the pool if it holds all shares.
+    await approvedFirst.transfer(liquidityPool, 2, { from: a1 });
+    await approvedFirst.transfer(liquidityPool, 3, { from: a2 });
+    await approvedFirst.transfer(liquidityPool, 2, { from: a3 });
+    try {
+      await approvedFirst.send(1);
+    } catch (error) {
+      assert.include(error.message, "SHARE065");
+      return;
+    }
+    assert.fail("Expected revert, but transaction succeeded.");
+  });
+
   specify("Owner can set token name", async () => {
     const shareContract = await SHARE.deployed();
     const operatorRegistry = await OperatorRegistry.deployed();
@@ -630,6 +669,7 @@ contract("SL2RD_V2", (accounts) => {
       to: splitContract.address,
       from: accounts[_PRIMARY_ACCOUNT_INDEX],
       value: 1,
+      gas: 200000,
     });
     const events = await splitContract.getPastEvents("Payment", {
       fromBlock: receipt.blockNumber,
