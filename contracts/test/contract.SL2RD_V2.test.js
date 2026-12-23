@@ -597,4 +597,118 @@ contract("SL2RD_V2", (accounts) => {
       );
     }
   });
+  // Deploys a 10-share split with batch size 1 and distributes shares as
+  // primary: 3, accounts[1]: 4, accounts[2]: 3 (list order: primary, 1, 2).
+  async function deployRotationFixture() {
+    const shareContract = await SHARE.deployed();
+    const operatorRegistry = await OperatorRegistry.deployed();
+    const splitContract = await SL2RD_V2.new();
+    await splitContract.initialize(
+      "Unicorn Token",
+      "UNICORN",
+      10 /* totalShares */,
+      10 /* totalPublicShares */,
+      1 /* batchSize */,
+      accounts[_PRIMARY_ACCOUNT_INDEX] /* primaryShareholderAddress */,
+      shareContract.address,
+      operatorRegistry.address,
+      true /* testMode */,
+      false /* codeVerificationEnabled */
+    );
+    await splitContract.transfer(accounts[1], 4, {
+      from: accounts[_PRIMARY_ACCOUNT_INDEX],
+    });
+    await splitContract.transfer(accounts[2], 3, {
+      from: accounts[_PRIMARY_ACCOUNT_INDEX],
+    });
+    return splitContract;
+  }
+
+  // Sends a single 1 wei payment and returns the recipient address.
+  async function payAndGetRecipient(splitContract) {
+    const receipt = await web3.eth.sendTransaction({
+      to: splitContract.address,
+      from: accounts[_PRIMARY_ACCOUNT_INDEX],
+      value: 1,
+    });
+    const events = await splitContract.getPastEvents("Payment", {
+      fromBlock: receipt.blockNumber,
+      toBlock: receipt.blockNumber,
+    });
+    assert.equal(events.length, 1);
+    return normalizeAddress(events[0].returnValues.recipient);
+  }
+
+  async function assertRecipients(splitContract, expected) {
+    for (const address of expected) {
+      assert.equal(
+        await payAndGetRecipient(splitContract),
+        normalizeAddress(address)
+      );
+    }
+  }
+
+  specify(
+    "Rotation advances past shareholder who partially sells mid-turn",
+    async () => {
+      const splitContract = await deployRotationFixture();
+      const [primary, a1, a2, a3] = [
+        accounts[_PRIMARY_ACCOUNT_INDEX],
+        accounts[1],
+        accounts[2],
+        accounts[3],
+      ];
+      // primary's turn (3 payments), then 2 of accounts[1]'s 4 payments.
+      await assertRecipients(splitContract, [primary, primary, primary, a1, a1]);
+      // accounts[1] sells 3 of 4 shares mid-turn: balance (1) is now below
+      // the payment count (2) for the current turn.
+      await splitContract.transfer(a3, 3, { from: a1 });
+      // Pointer must move on rather than paying accounts[1] indefinitely.
+      await assertRecipients(splitContract, [a2, a2, a2, a3, a3, a3]);
+      // Next cycle reflects the new balances.
+      await assertRecipients(splitContract, [primary, primary, primary, a1]);
+    }
+  );
+
+  specify(
+    "Rotation advances past shareholder who sells all shares mid-turn",
+    async () => {
+      const splitContract = await deployRotationFixture();
+      const [primary, a1, a2, a3] = [
+        accounts[_PRIMARY_ACCOUNT_INDEX],
+        accounts[1],
+        accounts[2],
+        accounts[3],
+      ];
+      await assertRecipients(splitContract, [primary, primary, primary, a1, a1]);
+      // accounts[1] sells all shares mid-turn and is removed from the list.
+      await splitContract.transfer(a3, 4, { from: a1 });
+      assert.equal(+(await splitContract.balanceOf(a1)), 0);
+      // No further payments may go to accounts[1].
+      await assertRecipients(splitContract, [a2, a2, a2, a3, a3, a3, a3]);
+      await assertRecipients(splitContract, [primary, primary, primary, a2]);
+    }
+  );
+
+  specify(
+    "Rotation wraps to root when last shareholder sells all shares mid-turn",
+    async () => {
+      const splitContract = await deployRotationFixture();
+      const [primary, a1, a2] = [
+        accounts[_PRIMARY_ACCOUNT_INDEX],
+        accounts[1],
+        accounts[2],
+      ];
+      await assertRecipients(splitContract, [
+        primary, primary, primary, a1, a1, a1, a1, a2,
+      ]);
+      // accounts[2] (the current selection, and the tail of the list) sells
+      // everything to an existing holder, so no node is appended after it.
+      await splitContract.transfer(primary, 3, { from: a2 });
+      // Pointer wraps to the root; primary now holds 6 shares.
+      await assertRecipients(splitContract, [
+        primary, primary, primary, primary, primary, primary, a1,
+      ]);
+    }
+  );
 });

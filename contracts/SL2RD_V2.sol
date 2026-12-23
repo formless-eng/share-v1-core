@@ -254,6 +254,14 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             _shareholderNodes[node.prev].next = address(0);
             _shareholdersTailNodeId = node.prev;
         }
+        // If the payment pointer is on the departing shareholder, advance
+        // it so that payments are not routed to an address with no shares.
+        if (_shareholdersSelectedNodeId == shareholderAddress_) {
+            _shareholdersSelectedNodeId = node.next != address(0)
+                ? node.next
+                : _shareholdersRootNodeId;
+            _selectedShareholderPaymentCount = 0;
+        }
         _shareholdersCount -= 1;
     }
 
@@ -370,8 +378,11 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             ShareholderNode memory selectedShareholderNode = _shareholderNodes[
                 _shareholdersSelectedNodeId
             ];
+            // Use >= rather than == so that a shareholder whose balance
+            // drops below the running payment count mid-rotation (e.g.
+            // after a partial sale) does not capture all future payments.
             if (
-                _selectedShareholderPaymentCount ==
+                _selectedShareholderPaymentCount >=
                 balanceOf(selectedShareholderNode.shareholderAddress)
             ) {
                 if (selectedShareholderNode.next != address(0)) {
