@@ -711,4 +711,29 @@ contract("SL2RD_V2", (accounts) => {
       ]);
     }
   );
+
+  specify("Zero-value transfers do not modify the shareholders list", async () => {
+    const splitContract = await deployRotationFixture();
+    const [primary, a1, a2, a3, a4] = [
+      accounts[_PRIMARY_ACCOUNT_INDEX],
+      accounts[1],
+      accounts[2],
+      accounts[3],
+      accounts[4],
+    ];
+    // Sent by a non-shareholder.
+    await splitContract.transfer(a1, 0, { from: a3 });
+    await splitContract.transferFrom(a3, a1, 0, { from: a4 });
+    // Sent to a non-shareholder.
+    await splitContract.transfer(a3, 0, { from: a1 });
+    await splitContract.transferFrom(a1, a3, 0, { from: a4 });
+
+    assert.equal(+(await splitContract.countShareholders()), 3);
+    assert.equal(await splitContract.shareholdersRootNodeId(), primary);
+    for (let i = 0; i < 2; i++) {
+      await assertRecipients(splitContract, [
+        primary, primary, primary, a1, a1, a1, a1, a2, a2, a2,
+      ]);
+    }
+  });
 });
