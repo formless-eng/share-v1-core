@@ -8,10 +8,17 @@ const SL2RD_V2 = artifacts.require("SL2RD_V2");
 const PFAUnit = artifacts.require("PFAUnit");
 const OperatorRegistry = artifacts.require("OperatorRegistry");
 const MockERC20 = artifacts.require("MockERC20");
+const ExecutionVault = artifacts.require("ExecutionVault");
 const MockLiquidityPool = artifacts.require("MockLiquidityPool");
 const CodeVerification = artifacts.require("CodeVerification");
 
 contract("SL2RD_V2", (accounts) => {
+  before(async () => {
+    await (
+      await OperatorRegistry.deployed()
+    ).addVerifiedOperator(accounts[_PRIMARY_ACCOUNT_INDEX]);
+  });
+
   specify("Contract initialization", async () => {
     const shareContract = await SHARE.deployed();
     const operatorRegistry = await OperatorRegistry.deployed();
@@ -713,9 +720,11 @@ contract("SL2RD_V2", (accounts) => {
       // the payment count (2) for the current turn.
       await splitContract.transfer(a3, 3, { from: a1 });
       // Pointer must move on rather than paying accounts[1] indefinitely.
-      await assertRecipients(splitContract, [a2, a2, a2, a3, a3, a3]);
+      await assertRecipients(splitContract, [a2, a2, a2]);
       // Next cycle reflects the new balances.
-      await assertRecipients(splitContract, [primary, primary, primary, a1]);
+      await assertRecipients(splitContract, [
+        a3, a3, a3, primary, primary, primary, a1,
+      ]);
     }
   );
 
@@ -862,5 +871,106 @@ contract("SL2RD_V2", (accounts) => {
       ),
       "ERC20: insufficient allowance"
     );
+  });
+
+  specify("Only operators can initiate payouts", async () => {
+    const splitContract = await deployRotationFixture();
+    await assertReverts(
+      splitContract.send(0, { from: accounts[1] }),
+      "SHARE030"
+    );
+    await assertRecipients(splitContract, [accounts[_PRIMARY_ACCOUNT_INDEX]]);
+  });
+
+  specify("Operator payouts succeed through ExecutionVault", async () => {
+    const [primary, operator] = [accounts[_PRIMARY_ACCOUNT_INDEX], accounts[6]];
+    const operatorRegistry = await OperatorRegistry.deployed();
+    await operatorRegistry.addVerifiedOperator(operator);
+    const shareContract = await SHARE.new();
+    await shareContract.setCodeVerificationEnabled(false);
+    const splitContract = await deployRotationFixture();
+    const usdc = await MockERC20.at(
+      await splitContract.getERC20ContractAddress()
+    );
+    await shareContract.setERC20ContractAddress(usdc.address);
+    const pfa = await PFAUnit.new();
+    await pfa.initialize("/test/token/uri", 100, 300, false, 0, shareContract.address);
+    await pfa.setERC20ContractAddress(usdc.address);
+    await pfa.transferOwnership(splitContract.address);
+    const vault = await ExecutionVault.new();
+    await vault.initialize(operatorRegistry.address, usdc.address);
+    const price = await shareContract.grossPricePerAccess(pfa.address, 0);
+    await usdc.transfer(vault.address, price);
+    const before = await usdc.balanceOf(primary);
+    await vault.accessWithApproval(
+      shareContract.address, pfa.address, 0, operator, price, { from: operator }
+    );
+    assert.equal((await usdc.balanceOf(primary)).sub(before).toString(), "100");
+
+    // Purchases that are not initiated by an operator revert.
+    const buyer = accounts[7];
+    await usdc.transfer(buyer, price);
+    await usdc.approve(shareContract.address, price, { from: buyer });
+    await assertReverts(
+      shareContract.access(pfa.address, 0, buyer, { from: buyer }),
+      "SHARE046"
+    );
+    assert.equal(+(await usdc.balanceOf(buyer)), +price);
+  });
+
+  specify("Shares moved between wallets are paid once per round", async () => {
+    const [primary, a1, a2, a3, a4] = accounts;
+    const firstRound = [primary, primary, primary, a1, a1, a1, a1, a2, a2, a2];
+
+    // The tail shareholder moves to new wallets after being paid.
+    const newWallets = await deployRotationFixture();
+    await assertRecipients(newWallets, firstRound);
+    await newWallets.transfer(a3, 3, { from: a2 });
+    await assertRecipients(newWallets, [a3, a3, a3]);
+    await newWallets.transfer(a4, 3, { from: a3 });
+    await assertRecipients(newWallets, [
+      primary, primary, primary, a1, a1, a1, a1, a4, a4, a4,
+    ]);
+
+    // A paid shareholder moves shares to an existing, unpaid wallet.
+    const existingWallet = await deployRotationFixture();
+    await assertRecipients(existingWallet, firstRound.slice(0, 7));
+    await existingWallet.transfer(a2, 3, { from: a1 });
+    await assertRecipients(existingWallet, [
+      a2, a2, a2, primary, primary, primary, a1, a2, a2, a2, a2, a2, a2,
+    ]);
+  });
+
+  specify("Random transfers never pay a share twice per round", async () => {
+    const splitContract = await deployRotationFixture();
+    const wallets = accounts.slice(0, 6);
+    let seed = 7;
+    const random = (n) => (seed = (seed * 48271) % 2147483647) % n;
+    let round = -1;
+    let entitled;
+    let paid;
+    for (let i = 0; i < 150; i++) {
+      const recipient = await payAndGetRecipient(splitContract);
+      const currentRound = +(await splitContract._payoutRound());
+      if (currentRound !== round) {
+        round = currentRound;
+        entitled = {};
+        paid = {};
+        for (const wallet of wallets) {
+          entitled[normalizeAddress(wallet)] = +(await splitContract.balanceOf(
+            wallet
+          ));
+        }
+      }
+      paid[recipient] = (paid[recipient] || 0) + 1;
+      assert.isAtMost(paid[recipient], entitled[recipient]);
+
+      const [from, to] = [wallets[random(6)], wallets[random(6)]];
+      const balance = +(await splitContract.balanceOf(from));
+      if (from !== to && balance) {
+        await splitContract.transfer(to, 1 + random(balance), { from });
+      }
+    }
+    assert.isAbove(round, 10);
   });
 });

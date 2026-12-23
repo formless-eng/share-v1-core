@@ -69,7 +69,15 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
         uint256 balance;
     }
 
+    struct ReceivedShares {
+        uint256 round;
+        uint256 shares;
+    }
+
     mapping(address => ShareholderNode) public _shareholderNodes;
+    mapping(address => ReceivedShares) private _receivedShares;
+    uint256 public _payoutRound = 0;
+    bool private _payoutRoundStarted = false;
     address private _shareholdersRootNodeId;
     address private _shareholdersTailNodeId;
     address private _shareholdersSelectedNodeId;
@@ -232,7 +240,22 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     }
 
     /// @notice Adds a shareholder node to the internal linked list.
+    /// @dev Once the current round has started, nodes are added behind the
+    /// payment pointer (at the root) so that they are first paid in the
+    /// next round.
     function addShareholderNode(address shareholderAddress_) private {
+        _shareholdersCount += 1;
+        if (_payoutRoundStarted) {
+            _shareholderNodes[shareholderAddress_] = ShareholderNode(
+                shareholderAddress_ /* address */,
+                _shareholdersRootNodeId /* next */,
+                address(0) /* prev */
+            );
+            _shareholderNodes[_shareholdersRootNodeId]
+                .prev = shareholderAddress_;
+            _shareholdersRootNodeId = shareholderAddress_;
+            return;
+        }
         ShareholderNode memory node = ShareholderNode(
             shareholderAddress_ /* address */,
             address(0) /* next */,
@@ -241,7 +264,6 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
         _shareholderNodes[_shareholdersTailNodeId].next = shareholderAddress_;
         _shareholdersTailNodeId = shareholderAddress_;
         _shareholderNodes[shareholderAddress_] = node;
-        _shareholdersCount += 1;
     }
 
     /// @notice Deletes a shareholder node from the internal linked list.
@@ -261,12 +283,54 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
         // If the payment pointer is on the departing shareholder, advance
         // it so that payments are not routed to an address with no shares.
         if (_shareholdersSelectedNodeId == shareholderAddress_) {
-            _shareholdersSelectedNodeId = node.next != address(0)
-                ? node.next
-                : _shareholdersRootNodeId;
-            _selectedShareholderPaymentCount = 0;
+            advancePaymentPointer(node.next);
         }
         _shareholdersCount -= 1;
+    }
+
+    /// @notice Moves the payment pointer to the next shareholder, or starts
+    /// a new round at the root if the end of the list has been reached.
+    function advancePaymentPointer(address next_) private {
+        if (next_ != address(0)) {
+            _shareholdersSelectedNodeId = next_;
+        } else {
+            _shareholdersSelectedNodeId = _shareholdersRootNodeId;
+            _payoutRound += 1;
+            _payoutRoundStarted = false;
+        }
+        _selectedShareholderPaymentCount = 0;
+    }
+
+    /// @notice Returns the number of shares received by an address during the
+    /// current round, which are not paid until the next round.
+    function receivedSharesInRound(
+        address address_
+    ) private view returns (uint256) {
+        ReceivedShares memory received = _receivedShares[address_];
+        return received.round == _payoutRound ? received.shares : 0;
+    }
+
+    /// @notice Records shares moved after the current round has started, so
+    /// that a share is paid at most once per round regardless of how many
+    /// addresses it moves through.
+    /// @dev Senders spend shares received in the current round first, so
+    /// the number of shares an address is paid for never increases mid-round.
+    function _afterTokenTransfer(
+        address from_,
+        address to_,
+        uint256 value_
+    ) internal override {
+        if (!_payoutRoundStarted || from_ == to_ || value_ == 0) {
+            return;
+        }
+        uint256 sent = receivedSharesInRound(from_);
+        if (sent > 0) {
+            _receivedShares[from_].shares = sent > value_ ? sent - value_ : 0;
+        }
+        _receivedShares[to_] = ReceivedShares(
+            _payoutRound,
+            receivedSharesInRound(to_) + value_
+        );
     }
 
     /// @notice Allows for ERC20 tokens to be transferred to a new address.
@@ -371,7 +435,11 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     /// over a sequence of payments. The number of payments per iteration is
     /// determined by the payment batch size parameter. Only ERC20 payments
     /// (e.g. USDC) are supported.
+    /// @dev Payouts reach this contract through the ExecutionVault, SHARE and
+    /// PFA contracts, so msg.sender is never the operator. tx.origin is used
+    /// to verify that a registered operator initiated the payout.
     receive() external payable nonReentrant afterInit {
+        require(_shareOperatorRegistry.isOperator(tx.origin), "SHARE030");
         require(msg.value == 0 && isERC20Payable(), "SHARE067");
         uint256 paymentValue = _erc20Token.balanceOf(address(this)) /
             _paymentBatchSize;
@@ -387,27 +455,22 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             for (
                 uint256 visited = 0;
                 _selectedShareholderPaymentCount >=
-                    balanceOf(selectedShareholderNode.shareholderAddress) ||
+                    balanceOf(selectedShareholderNode.shareholderAddress) -
+                        receivedSharesInRound(
+                            selectedShareholderNode.shareholderAddress
+                        ) ||
                     _approvedLiquidityPoolHashes[
                         selectedShareholderNode.shareholderAddress.codehash
                     ];
                 visited++
             ) {
                 require(visited < _shareholdersCount, "SHARE065");
-                if (selectedShareholderNode.next != address(0)) {
-                    _shareholdersSelectedNodeId = selectedShareholderNode.next;
-                    selectedShareholderNode = _shareholderNodes[
-                        _shareholdersSelectedNodeId
-                    ];
-                    _selectedShareholderPaymentCount = 0;
-                } else {
-                    _shareholdersSelectedNodeId = _shareholdersRootNodeId;
-                    selectedShareholderNode = _shareholderNodes[
-                        _shareholdersSelectedNodeId
-                    ];
-                    _selectedShareholderPaymentCount = 0;
-                }
+                advancePaymentPointer(selectedShareholderNode.next);
+                selectedShareholderNode = _shareholderNodes[
+                    _shareholdersSelectedNodeId
+                ];
             }
+            _payoutRoundStarted = true;
             _selectedShareholderPaymentCount += 1;
             // A failed payment (e.g. to a blacklisted address) must not
             // block other shareholders. The unpaid amount remains in the
