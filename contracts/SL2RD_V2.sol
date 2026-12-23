@@ -268,7 +268,9 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     /// @notice Allows for ERC20 tokens to be transferred to a new address.
     /// @dev Overrides the ERC20 version to add additional check that ensures
     /// the recipient address is a SHARE approved wallet hash as well as
-    /// internal linked list updates. This function is designed to be
+    /// internal linked list updates. Zero-value transfers succeed, per the
+    /// ERC20 standard, but never modify the linked list, since they do not
+    /// change who is a shareholder. This function is designed to be
     /// called from exchange platforms such as Uniswap and therefore there is
     /// no onlyOwnerOrOperator modifier. SHARE protocol registered operators
     /// should not call this function.
@@ -288,11 +290,11 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
                 "SHARE007"
             );
         }
-        if (balanceOf(to_) == 0) {
+        if (value_ > 0 && balanceOf(to_) == 0) {
             addShareholderNode(to_);
         }
         super.transfer(to_, value_);
-        if (balanceOf(msg.sender) == 0) {
+        if (value_ > 0 && balanceOf(msg.sender) == 0) {
             deleteShareholderNode(msg.sender);
         }
         return true;
@@ -301,7 +303,9 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     /// @notice Allows for ERC20 tokens to be transferred to a new address.
     /// @dev Overrides the ERC20 version to add additional check that ensures
     /// the recipient address is a SHARE approved wallet hash as well as
-    /// internal linked list updates. This function is designed to be
+    /// internal linked list updates. Zero-value transfers succeed, per the
+    /// ERC20 standard, but never modify the linked list, since they do not
+    /// change who is a shareholder. This function is designed to be
     /// called from token holders as well as SHARE protocol registered
     /// operators. If the caller is a SHARE protocol registered operator,
     /// the `from` value must be the contract owner. In other words,
@@ -335,11 +339,11 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             super._approve(from_ /* owner */, msg.sender /* spender */, value_);
         }
 
-        if (balanceOf(to_) == 0) {
+        if (value_ > 0 && balanceOf(to_) == 0) {
             addShareholderNode(to_);
         }
         super.transferFrom(from_, to_, value_);
-        if (balanceOf(from_) == 0) {
+        if (value_ > 0 && balanceOf(from_) == 0) {
             deleteShareholderNode(from_);
         }
         return true;
