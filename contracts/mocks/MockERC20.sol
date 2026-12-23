@@ -22,4 +22,19 @@ contract MockERC20 is ERC20 {
         // Mint 1 million USDC tokens to deployer's address
         _mint(msg.sender, 1000000 * 10 ** decimals());
     }
+
+    mapping(address => bool) private _blocked;
+
+    /// @notice Simulates a USDC blacklisted address.
+    function setBlocked(address address_, bool blocked_) external {
+        _blocked[address_] = blocked_;
+    }
+
+    function _beforeTokenTransfer(
+        address,
+        address to_,
+        uint256
+    ) internal view override {
+        require(!_blocked[to_], "Blacklisted");
+    }
 }

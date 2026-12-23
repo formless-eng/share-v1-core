@@ -7,6 +7,7 @@ const SHARE = artifacts.require("SHARE");
 const SL2RD_V2 = artifacts.require("SL2RD_V2");
 const PFAUnit = artifacts.require("PFAUnit");
 const OperatorRegistry = artifacts.require("OperatorRegistry");
+const MockERC20 = artifacts.require("MockERC20");
 const MockLiquidityPool = artifacts.require("MockLiquidityPool");
 const CodeVerification = artifacts.require("CodeVerification");
 
@@ -168,6 +169,9 @@ contract("SL2RD_V2", (accounts) => {
       assert(false, "Initialization failed");
     }
 
+    const usdc = await MockERC20.new();
+    await splitContract.setERC20ContractAddress(usdc.address);
+
     const expectedShareholderPaymentsTable = new Array(NUM_TRANSACTIONS).fill(
       accounts[_PRIMARY_ACCOUNT_INDEX],
       0,
@@ -192,11 +196,12 @@ contract("SL2RD_V2", (accounts) => {
     }
 
     for (let i = 0; i < NUM_TRANSACTIONS; i += 1) {
+      await usdc.transfer(splitContract.address, 1);
       await web3.eth
         .sendTransaction({
           to: splitContract.address,
           from: accounts[_PRIMARY_ACCOUNT_INDEX],
-          value: 1,
+          gas: 200000,
         })
         .then(function (receipt) {
           console.log(receipt);
@@ -416,7 +421,7 @@ contract("SL2RD_V2", (accounts) => {
     await approvedFirst.transfer(liquidityPool, 3, { from: a2 });
     await approvedFirst.transfer(liquidityPool, 2, { from: a3 });
     try {
-      await approvedFirst.send(1);
+      await approvedFirst.send(0);
     } catch (error) {
       assert.include(error.message, "SHARE065");
       return;
@@ -654,6 +659,7 @@ contract("SL2RD_V2", (accounts) => {
       true /* testMode */,
       false /* codeVerificationEnabled */
     );
+    await splitContract.setERC20ContractAddress((await MockERC20.new()).address);
     await splitContract.transfer(accounts[1], 4, {
       from: accounts[_PRIMARY_ACCOUNT_INDEX],
     });
@@ -665,10 +671,13 @@ contract("SL2RD_V2", (accounts) => {
 
   // Sends a single 1 wei payment and returns the recipient address.
   async function payAndGetRecipient(splitContract) {
+    const usdc = await MockERC20.at(
+      await splitContract.getERC20ContractAddress()
+    );
+    await usdc.transfer(splitContract.address, 1);
     const receipt = await web3.eth.sendTransaction({
       to: splitContract.address,
       from: accounts[_PRIMARY_ACCOUNT_INDEX],
-      value: 1,
       gas: 200000,
     });
     const events = await splitContract.getPastEvents("Payment", {
@@ -775,5 +784,83 @@ contract("SL2RD_V2", (accounts) => {
         primary, primary, primary, a1, a1, a1, a1, a2, a2, a2,
       ]);
     }
+  });
+
+  async function assertReverts(promise, code) {
+    try {
+      await promise;
+    } catch (error) {
+      assert.include(error.message, code);
+      return;
+    }
+    assert.fail("Expected revert, but transaction succeeded.");
+  }
+
+  specify("Failed payments are skipped and roll over", async () => {
+    const splitContract = await deployRotationFixture();
+    const [primary, a1, a2] = [
+      accounts[_PRIMARY_ACCOUNT_INDEX],
+      accounts[1],
+      accounts[2],
+    ];
+    const usdc = await MockERC20.at(
+      await splitContract.getERC20ContractAddress()
+    );
+    await usdc.setBlocked(a1, true);
+    await assertRecipients(splitContract, [primary, primary, primary]);
+    for (let i = 0; i < 4; i++) {
+      await usdc.transfer(splitContract.address, 1);
+      await splitContract.send(0);
+    }
+    assert.equal(+(await usdc.balanceOf(splitContract.address)), 4);
+    await assertRecipients(splitContract, [a2]);
+    assert.equal(+(await usdc.balanceOf(a1)), 0);
+    assert.equal(+(await usdc.balanceOf(a2)), 5);
+    assert.equal(+(await usdc.balanceOf(splitContract.address)), 0);
+  });
+
+  specify("Payouts require USDC and reject ETH", async () => {
+    await assertReverts((await deployRotationFixture()).send(1), "SHARE067");
+  });
+
+  specify("Initialization rejects invalid share configuration", async () => {
+    const shareContract = await SHARE.deployed();
+    const operatorRegistry = await OperatorRegistry.deployed();
+    for (const [publicShares, batchSize] of [[100, 0], [101, 1]]) {
+      const splitContract = await SL2RD_V2.new();
+      await assertReverts(
+        splitContract.initialize(
+          "Unicorn Token",
+          "UNICORN",
+          100 /* totalShares */,
+          publicShares,
+          batchSize,
+          accounts[_PRIMARY_ACCOUNT_INDEX],
+          shareContract.address,
+          operatorRegistry.address,
+          false /* testMode */,
+          false /* codeVerificationEnabled */
+        ),
+        "SHARE066"
+      );
+    }
+  });
+
+  specify("Operators can only transfer public shares", async () => {
+    const splitContract = await deployRotationFixture();
+    const operatorRegistry = await OperatorRegistry.deployed();
+    const operator = accounts[5];
+    await operatorRegistry.addVerifiedOperator(operator);
+    await splitContract.transferPublicShares(accounts[3], 1, { from: operator });
+    assert.equal(+(await splitContract.balanceOf(accounts[3])), 1);
+    await assertReverts(
+      splitContract.transferFrom(
+        accounts[_PRIMARY_ACCOUNT_INDEX],
+        accounts[3],
+        1,
+        { from: operator }
+      ),
+      "ERC20: insufficient allowance"
+    );
   });
 });

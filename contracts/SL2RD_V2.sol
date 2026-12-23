@@ -118,6 +118,10 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
         bool codeVerificationEnabled_
     ) public onlyOwner {
         require(!super.initialized(), "SHARE040");
+        require(
+            paymentBatchSize_ > 0 && totalPublicShares_ <= totalShares_,
+            "SHARE066"
+        );
         _name = name_;
         _symbol = symbol_;
         _totalShares = totalShares_;
@@ -306,13 +310,12 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     /// internal linked list updates. Zero-value transfers succeed, per the
     /// ERC20 standard, but never modify the linked list, since they do not
     /// change who is a shareholder. This function is designed to be
-    /// called from token holders as well as SHARE protocol registered
-    /// operators. If the caller is a SHARE protocol registered operator,
-    /// the `from` value must be the contract owner. In other words,
-    /// only the contract owner is delegating any priviledges to the
-    /// SHARE protocol registered operator. Shareholders that are not
-    /// the contract owner must call this function directly or approve
-    /// delegation to an exchange contract.
+    /// called from token holders. The contract owner does not require an
+    /// allowance to transfer their own shares. SHARE protocol registered
+    /// operators have no special privileges here and must instead call
+    /// `transferPublicShares`. Shareholders that are not the contract owner
+    /// must call this function directly or approve delegation to an
+    /// exchange contract.
     function transferFrom(
         address from_,
         address to_,
@@ -331,10 +334,7 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             );
         }
 
-        if (
-            _shareOperatorRegistry.isOperator(msg.sender) ||
-            msg.sender == owner()
-        ) {
+        if (msg.sender == owner()) {
             require(_testMode || from_ == owner(), "SHARE041");
             super._approve(from_ /* owner */, msg.sender /* spender */, value_);
         }
@@ -361,6 +361,7 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
             _publicSharesDistributed + value_ <= _totalPublicShares,
             "SHARE031"
         );
+        _approve(owner(), msg.sender, value_);
         transferFrom(owner(), to_, value_);
         _publicSharesDistributed += value_;
     }
@@ -368,16 +369,12 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
     /// @notice Pays out to shareholders in a round-robin fashion, where each
     /// shareholder receives a number of payments in proportion to their balance
     /// over a sequence of payments. The number of payments per iteration is
-    /// determined by the payment batch size parameter.
+    /// determined by the payment batch size parameter. Only ERC20 payments
+    /// (e.g. USDC) are supported.
     receive() external payable nonReentrant afterInit {
-        uint256 paymentValue;
-        if (this.isERC20Payable()) {
-            paymentValue =
-                _erc20Token.balanceOf(address(this)) /
-                _paymentBatchSize;
-        } else {
-            paymentValue = msg.value / _paymentBatchSize;
-        }
+        require(msg.value == 0 && isERC20Payable(), "SHARE067");
+        uint256 paymentValue = _erc20Token.balanceOf(address(this)) /
+            _paymentBatchSize;
         for (uint256 i = 0; i < _paymentBatchSize; i++) {
             ShareholderNode memory selectedShareholderNode = _shareholderNodes[
                 _shareholdersSelectedNodeId
@@ -412,32 +409,24 @@ contract SL2RD_V2 is LimitedOwnable, ERC20, ERC2981, ERC20Payable {
                 }
             }
             _selectedShareholderPaymentCount += 1;
-            if (this.isERC20Payable()) {
-                // SL2RD_V2 transfers are guaranteed to be
-                // approved wallets and not a contract, therefore
-                // there is no need to execute a `call`.
-                // Also, the entire amount held in the SL2RD_V2 contract
-                // is distributed, e.g. the contract never holds a
-                // balance and immediately moves the money to a payee
-                // from the ERC20 token.
-                require(
-                    _erc20Token.transfer(
-                        selectedShareholderNode.shareholderAddress,
-                        paymentValue
-                    ),
-                    "SHARE051"
-                );
-            } else {
-                payable(selectedShareholderNode.shareholderAddress).transfer(
+            // A failed payment (e.g. to a blacklisted address) must not
+            // block other shareholders. The unpaid amount remains in the
+            // contract and is distributed by the next payout.
+            try
+                _erc20Token.transfer(
+                    selectedShareholderNode.shareholderAddress,
                     paymentValue
-                );
-            }
-            emit Payment(
-                msg.sender,
-                selectedShareholderNode.shareholderAddress,
-                _paymentBatchSize,
-                paymentValue
-            );
+                )
+            returns (bool success) {
+                if (success) {
+                    emit Payment(
+                        msg.sender,
+                        selectedShareholderNode.shareholderAddress,
+                        _paymentBatchSize,
+                        paymentValue
+                    );
+                }
+            } catch {}
         }
     }
 
